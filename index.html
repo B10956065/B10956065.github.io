@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>奶油喵｜互動貓咪</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#51372f;font:15px system-ui,"Microsoft JhengHei",sans-serif;overflow:hidden;background:#fff8eb}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none}
+#dock{position:fixed;bottom:max(16px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);display:flex;gap:10px;white-space:nowrap}
+button{font:inherit;font-weight:650;color:inherit;background:#f9eee1;cursor:pointer;border:0;border-radius:24px;padding:11px 17px;display:flex;align-items:center;justify-content:center;gap:9px}
+button:hover{filter:brightness(.95)}
+#dock button,#panel{background:#fffcf6;border:1px solid #55332224;box-shadow:0 5px 20px #60331a16,0 2px 3px #60331a0a}
+#dock button{height:46px}
+#toggle svg:last-child{transition:transform .3s}
+#toggle[aria-expanded=true] svg:last-child{transform:rotate(180deg)}
+#panel{position:fixed;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 58px);left:50%;width:min(740px,95vw);border-radius:25px;max-height:calc(100% - 98px - env(safe-area-inset-bottom));overflow:auto;padding:20px;transform:translate(-50%,calc(100% + 120px));visibility:hidden;transition:transform .32s,visibility .32s}
+#panel.open{transform:translate(-50%,0);visibility:visible}
+#groups{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:20px}
+h2{font-size:16px;margin:0 0 6px;color:#9d4824}
+label{display:flex;align-items:center;gap:6px;min-height:43px;font-size:14px}
+input{margin:0;accent-color:#bd572b;cursor:pointer}
+input[type=range]{flex:1;min-width:40px;width:50px}
+output{width:44px;text-align:right;font-variant-numeric:tabular-nums}
+input:not([type=range]){margin-left:auto;border:none;border-radius:20px;width:42px;height:24px;padding:0;overflow:hidden;background:none}
+input::-webkit-color-swatch-wrapper{padding:0}
+input::-webkit-color-swatch{border:1px solid #0002;border-radius:20px}
+input[type=checkbox]{appearance:none;background:#d5cbc2;padding:3px}
+input:checked{background:#c45e34}
+input[type=checkbox]:before{content:"";display:block;background:white;width:18px;height:18px;border-radius:50%;transition:transform .2s}
+input:checked:before{transform:translateX(18px)}
+footer{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;border-top:1px solid #eadfce;padding-top:16px}
+footer button{flex:auto;font-size:14px}
+#dock #tap{display:none}
+@media(any-pointer:coarse){#dock #tap{display:flex}}
+</style>
+<canvas id="scene" aria-label="互動貓咪，點一下眨眼，按空白鍵拍打"></canvas>
+<section id="panel" aria-label="貓咪設定">
+<div id="groups"></div>
+<footer><button id="wink">測試眨眼</button><button id="strike">測試拍打</button><button id="reset">恢復預設設定</button></footer>
+</section>
+<div id="dock">
+<button id="toggle" aria-controls="panel" aria-expanded="false">
+<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 7h18M3 17h18"/><g fill="#fffcf6"><circle cx="8" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></g></svg>
+貓咪設定
+<svg width="14" height="14" viewBox="0 0 14 14"><path d="M2 9L7 4L12 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+</button><button id="tap">拍打</button>
+</div>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), canvas=$('scene'), ctx=canvas.getContext('2d');
+const fields=[
+ ['外觀',[
+ ['fur','貓咪毛色','#ffbb72'],['left','左眼虹膜','#edab36'],['right','右眼虹膜','#edab36'],['sync','左右眼顏色同步',true],['pad','肉球顏色','#ff93a3'],['bg','背景顏色','#fff8eb'],['size','貓臉大小',100,50,150,5,'%']]],
+ ['眼睛',[
+ ['pupil','瞳孔大小',100,30,130,5,'%'],['follow','追蹤速度',1,.2,3,.1,'倍'],['blink','眨眼速度',1,.3,3,.1,'倍'],['auto','自動眨眼',true],['min','最短間隔',3,1,30,1,'秒'],['max','最長間隔',7,1,30,1,'秒']]],
+ ['貓爪',[
+ ['paw','貓爪大小',100,50,180,5,'%'],['reach','伸出速度',1,.3,3,.1,'倍'],['hit','拍下速度',1,.3,3,.1,'倍'],['back','收回速度',1,.3,3,.1,'倍'],['fx','拍打特效',true]]]
+];
+const key='cream-cat-v1',defaults={},controls={};
+let saved={},cfg={},nextBlink=0;
+try{saved=JSON.parse(localStorage.getItem(key))||{}}catch{}
+for(const [title,list] of fields){
+ const section=document.createElement('div');
+ section.innerHTML='<h2>'+title+'</h2>';
+ $('groups').append(section);
+ for(const [id,name,value,min,max,step,unit] of list){
+  const label=document.createElement('label'),input=document.createElement('input'),out=document.createElement('output');
+  label.append(name,input);section.append(label);
+  input.id=id;
+  defaults[id]=value;
+  let v=saved[id],valid=typeof v===typeof value;
+  if(typeof value==='number'){
+   Object.assign(input,{type:'range',min,max,step});
+   valid=valid&&v>=min&&v<=max;
+   label.append(out);
+  }else if(typeof value==='boolean') input.type='checkbox';
+  else{input.type='color';valid=valid&&/^#[a-f0-9]{6}$/i.test(v)}
+  cfg[id]=valid?v:value;
+  controls[id]={input,out,unit};
+  input.oninput=()=>{
+   cfg[id]=input.type==='checkbox'?input.checked:input.type==='range'?+input.value:input.value;
+   applySettings(id);
+  };
+ }
+}
+function schedule(){nextBlink=1000*(cfg.min+Math.random()*(cfg.max-cfg.min))}
+function applySettings(id){
+ if(cfg.sync){if(id==='right')cfg.left=cfg.right;else cfg.right=cfg.left}
+ if(cfg.min>cfg.max){if(id==='max')cfg.min=cfg.max;else cfg.max=cfg.min}
+ if(['min','max','auto',undefined].includes(id))schedule();
+ for(const [k,{input,out,unit}] of Object.entries(controls)){
+  if(input.type==='checkbox')input.checked=cfg[k];
+  else input.value=cfg[k];
+  if(unit)out.value=cfg[k]+unit;
+ }
+ document.body.style.backgroundColor=cfg.bg;
+ try{localStorage.setItem(key,JSON.stringify(cfg))}catch{}
+ dirty=true;
+}
+
+// 繪圖座標以頭部中心為原點，兩側共用鏡像輪廓。
+const ink='#54322b',cream='#fff1d9',paths=new Map();
+function paint(p,fill,line,width){
+ if(fill){ctx.fillStyle=fill;ctx.fill(p)}
+ if(line){ctx.strokeStyle=line;ctx.lineWidth=width;ctx.stroke(p)}
+}
+function path(d,...style){
+ if(!paths.has(d))paths.set(d,new Path2D(d));
+ const p=paths.get(d);paint(p,...style);return p;
+}
+function oval(x,y,a,b,...style){
+ const p=new Path2D();p.ellipse(x,y,a,b,0,0,Math.PI*2);paint(p,...style);return p;
+}
+function gradient(y,end,...colors){
+ const g=ctx.createLinearGradient(0,y,0,end);
+ colors.forEach((c,i)=>g.addColorStop(i/(colors.length-1),c));return g;
+}
+function mirror(draw){
+ for(const side of [-1,1]){ctx.save();ctx.scale(side,1);draw(side);ctx.restore()}
+}
+const head='M0 -151 Q49 -152 96 -138 C136 -172 193 -217 218 -196 C240 -175 236 -82 232 -41 C292 63 247 160 140 186 C69 205 -69 205 -140 186 C-247 160 -292 63 -232 -41 C-236 -82 -240 -175 -218 -196 C-193 -217 -136 -172 -96 -138 Q-49 -152 0 -151Z';
+function drawHead(open){
+ ctx.save();
+ ctx.translate(W/2,H/2);ctx.scale(scale,scale);
+ ctx.save();
+ const silhouette=path(head,cfg.fur);
+ ctx.clip(silhouette);
+ path(head,gradient(-200,193,'#ffffff32','#ffffff00','#ac42102b'));
+ path(head,null,'#8c360e20',29);
+ path('M-238 180 Q-232 88 -125 100 C-38 110 -54 40 0 40 C54 40 38 110 125 100 Q232 88 238 180 L220 240 H-220Z',cream);
+ const stripe='#a6431a59';
+ path('M-23 -160 Q-17 -77 0 -77 Q17 -77 23 -160',stripe);
+ mirror(()=>{
+  path('M39 -154 Q41 -99 57 -96 Q72 -96 80 -150 M258 -8 Q181 8 259 26 M266 41 Q185 41 248 74',stripe);
+  path('M137 -121 Q194 -174 203 -162 Q212 -150 205 -74 Q180 -104 137 -121','#ff9b91','#874333',5);
+  path('M146 -120 Q194 -160 202 -161 Q189 -162 142 -124','#d96864');
+  path('M167 -94 Q173 -113 193 -114 L187 -105 Q201 -109 211 -103 L197 -95 L208 -87 L191 -83',cream);
+  oval(160,87,34,16,'#ff797974');
+  path('M144 90l5 -9 M159 92l5 -9 M174 90l5 -9',null,'#f37b72',4);
+ });
+ ctx.restore();
+ path(head,null,ink,8);
+ mirror(side=>{
+  path('M194 81 Q249 68 291 73 M197 104 Q253 106 285 122 M184 125 Q231 138 257 159',null,ink,5);
+  path('M0 89 C8 109 36 111 45 92',null,ink,6);
+  oval(70,90,3,3,'#ba8564');oval(83,100,3,3,'#ba8564');oval(60,106,3,3,'#ba8564');
+  ctx.scale(side,1);
+  drawEye(side,open);
+ });
+ path('M0 76V90',null,ink,6);
+ path('M-17 65 C-22 52 22 52 17 65 Q0 88 -17 65Z','#f58d89',ink,5);
+ oval(-6,62,4,2,'#ffdcd2');
+ ctx.restore();
+}
+const eyes=[{x:0,y:0},{x:0,y:0}];
+function drawEye(side,open){
+ const gaze=eyes[side<0?0:1];
+ ctx.save();ctx.translate(side*104,24);
+ const y=10*(1-open);
+ const rim=oval(0,y,69,73*open,"#fffaf0");
+ ctx.save();ctx.clip(rim);
+ ctx.translate(gaze.x,gaze.y);
+ oval(0,0,59,63,gradient(-60,60,'#492420',side<0?cfg.left:cfg.right,side<0?cfg.left:cfg.right),ink,4);
+ oval(0,0,55,59,gradient(0,65,'#fff0','#fff59b88'));
+ oval(0,-2,37*cfg.pupil/100,Math.min(56,48*cfg.pupil/100),'#291e25');
+ oval(-20,-29,14,15,'white');oval(1,-39,5,5,'white');oval(25,26,7,7,'#fff9d8');
+ ctx.restore();
+
+ paint(rim,null,ink,8);
+ ctx.restore();
+}
+
+// 掌心朝局部座標的上方，前肢沿下方延伸至起點外。
+function drawPaw(){
+ const {x,y,ax,ay,phase,t,angle}=swat;
+ const s=pawScale(), squash=phase===3?Math.sin(Math.PI*t):0;
+ const length=Math.hypot(x-ax,y-ay)/s+150;
+ ctx.save();ctx.translate(x,y);ctx.rotate(angle);ctx.scale(s,s);
+ ctx.beginPath();ctx.moveTo(-51,0);ctx.lineTo(-60,length);ctx.lineTo(60,length);ctx.lineTo(51,0);
+ ctx.fillStyle=cfg.fur;ctx.fill();ctx.lineWidth=7;ctx.strokeStyle=ink;ctx.stroke();
+ mirror(()=>path('M53 80 Q-5 94 53 108 M54 124 Q13 135 54 148','#99330e4a'));
+ ctx.scale(1+.13*squash,1-.13*squash);
+ path('M-51 47 C-92 20 -87 -58 -54 -56 C-49 -92 -15 -98 0 -74 C15 -98 49 -92 54 -56 C87 -58 92 20 51 47',cfg.fur,ink,7);
+ mirror(()=>{
+  oval(49,-29,14,18,cfg.pad,ink,3);
+  oval(20,-52,15,19,cfg.pad,ink,3);
+ });
+ path('M-35 10 C-26 -2 -24 -21 0 -21 C24 -21 26 -2 35 10 C51 41 18 40 0 33 C-18 40 -51 41 -35 10Z',cfg.pad,ink,4);
+ oval(-11,-8,7,4,'#fff7');
+ ctx.restore();
+ if(cfg.fx&&swat.flash<300){
+  const u=swat.flash/300;
+  ctx.save();ctx.translate(swat.impactX,swat.impactY);ctx.scale(s,s);ctx.globalAlpha=1-u;
+  oval(0,0,70+65*u,70+65*u,null,'#fffdf0',6);
+  for(let i=0;i<9;i++){
+   ctx.rotate(2*Math.PI/9);ctx.save();ctx.translate(0,-94-64*u);
+   if(i%2)path('M0 0v-19',null,ink,5);
+   else path('M0 -20 Q4 -3 15 0 Q4 3 0 20 Q-4 3 -15 0 Q-4 -3 0 -20Z','#ffda55',ink,3);
+   ctx.restore();
+  }
+  ctx.restore();
+ }
+}
+
+let W=0,H=0,scale=1,dirty=true,blinkTime=null,swat=null;
+let pointer=null,touchPoint=null,watching=false;
+const smooth=t=>t*t*(3-2*t);
+const center=()=>({x:W/2,y:H/2});
+const pawScale=()=>Math.min(1.35,Math.min(W,H)/530)*cfg.paw/100;
+function resize(){
+ const w=innerWidth,h=innerHeight,d=Math.min(2,devicePixelRatio||1);
+ for(const p of [pointer,touchPoint,swat,swat?.target]){
+  if(p){p.x*=w/W;p.y*=h/H}
+ }
+ if(swat){
+  swat.ax*=w/W;swat.ay*=h/H;
+  swat.impactX*=w/W;swat.impactY*=h/H;
+ }
+ W=w;H=h;canvas.width=W*d;canvas.height=H*d;
+ ctx.setTransform(d,0,0,d,0,0);ctx.lineCap=ctx.lineJoin='round';dirty=true;
+}
+function blink(){if(blinkTime===null)blinkTime=0}
+function updateBlink(dt){
+ if(blinkTime===null&&cfg.auto&&(nextBlink-=dt)<=0)blink();
+ if(blinkTime===null)return 1;
+ dirty=true;
+ blinkTime+=dt*cfg.blink/250;
+ if(blinkTime>=1){blinkTime=null;schedule();return 1}
+ return blinkTime<.38?1-smooth(blinkTime/.38):smooth(Math.max(0,(blinkTime-.5)*2));
+}
+function updateGaze(dt){
+ eyes.forEach((eye,i)=>{
+  const dx=watching?(pointer.x-W/2)/scale-(i?104:-104):0;
+  const dy=watching?(pointer.y-H/2)/scale-24:0;
+  const distance=Math.hypot(dx,dy,175);
+  const k=1-Math.exp(-dt*cfg.follow/(watching?67:210));
+  for(const [axis,target] of [['x',dx*19/distance],['y',dy*18/distance]]){
+   const delta=target-eye[axis];
+   if(delta){eye[axis]+=Math.abs(delta)<.01?delta:delta*k;dirty=true}
+  }
+ });
+}
+function launch(touch=false){
+ if(swat)return;
+ const p=(touch?touchPoint:pointer)||center();
+ const distances=[p.y,H-p.y,p.x,W-p.x];
+ const edge=distances.indexOf(Math.min(...distances));
+ const angle=[Math.PI,0,Math.PI/2,-Math.PI/2][edge];
+ const ax=[p.x,p.x,0,W][edge],ay=[0,H,p.y,p.y][edge];
+ swat={edge,angle,ax,ay,x:ax,y:ay,phase:0,t:0,flash:Infinity,target:{...p},touch,impactX:ax,impactY:ay};
+}
+function updatePaw(dt){
+ const a=swat;
+ if(!a)return;
+ dirty=true;
+ const duration=[290/cfg.reach,155/cfg.reach,128/cfg.hit,140,360/cfg.back];
+ a.t=Math.min(1,a.t+dt/duration[a.phase]);a.flash+=dt;
+ const t=a.t,s=pawScale(),normal=[Math.PI,0,Math.PI/2,-Math.PI/2][a.edge];
+ const startX=a.ax-Math.sin(normal)*120*s,startY=a.ay+Math.cos(normal)*120*s;
+ // 伸出、蓄力、加速拍下。最後一幀將追蹤誤差歸零。
+ if(a.phase<=2){
+  const p=(a.touch?touchPoint:pointer)||center();
+  const k=a.phase===2?1-(1-t)**3:1-Math.exp(-dt/42);
+  a.target.x+=(p.x-a.target.x)*k;a.target.y+=(p.y-a.target.y)*k;
+  const progress=[.79*(1-(1-t)**3),.79-.09*smooth(t),.7+.3*t*t*t][a.phase];
+  a.x=startX+(a.target.x-startX)*progress;a.y=startY+(a.target.y-startY)*progress;
+  if(a.phase===2&&t===1){a.impactX=a.x=p.x;a.impactY=a.y=p.y;a.flash=0}
+ }else if(a.phase===4){
+  a.x=a.impactX+(startX-a.impactX)*smooth(t);
+  a.y=a.impactY+(startY-a.impactY)*smooth(t);
+ }
+ // 螢幕外保持法線方向，避免靠近邊界時翻轉。
+ const depth=Math.max(0,(a.x-a.ax)*Math.sin(normal)-(a.y-a.ay)*Math.cos(normal));
+ const lateral=(a.x-a.ax)*Math.cos(normal)+(a.y-a.ay)*Math.sin(normal);
+ a.angle=normal+Math.atan2(lateral,depth+18*s);
+ if(t===1){a.t=0;if(++a.phase===5)swat=null}
+}
+let previous=0,frameId;
+function frame(now){
+ const dt=previous?Math.min(64,now-previous):0;previous=now;
+ scale=Math.min(W/660,Math.max(H-144,H*.68)/510,1.42)*cfg.size/100;
+ updateGaze(dt);const open=updateBlink(dt);updatePaw(dt);
+ if(dirty){
+  ctx.clearRect(0,0,W,H);drawHead(open);if(swat)drawPaw();dirty=false;
+ }
+ frameId=requestAnimationFrame(frame);
+}
+function track(e){
+ if(!e.isPrimary||e.clientX<0||e.clientX>W||e.clientY<0||e.clientY>H)return;
+ pointer={x:e.clientX,y:e.clientY};watching=true;
+ if(e.pointerType==='touch')touchPoint={...pointer};
+}
+canvas.onpointermove=track;
+canvas.onpointerdown=e=>{
+ if(!e.isPrimary||e.button!==0)return;
+ document.activeElement?.blur();track(e);blink();
+};
+document.documentElement.onpointerleave=e=>{if(e.pointerType!=='touch')watching=false};
+window.onblur=()=>watching=false;
+window.onkeydown=e=>{
+ if(e.code!=='Space'||e.target.closest('button,input,select,textarea,[contenteditable]'))return;
+ e.preventDefault();if(!e.repeat)launch();
+};
+$('toggle').onclick=e=>{
+ const open=$('panel').classList.toggle('open');
+ $('toggle').setAttribute('aria-expanded',open);
+ if(e.detail)$('toggle').blur();
+};
+$('wink').onclick=blink;
+$('strike').onclick=()=>launch();
+$('tap').onclick=()=>launch(true);
+$('reset').onclick=()=>{cfg={...defaults};applySettings()};
+window.onresize=resize;
+document.onvisibilitychange=()=>{
+ cancelAnimationFrame(frameId);previous=0;
+ if(!document.hidden)frameId=requestAnimationFrame(frame);
+};
+resize();applySettings();frameId=requestAnimationFrame(frame);
+</script>
+</html>
